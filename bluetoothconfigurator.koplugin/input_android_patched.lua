@@ -22,9 +22,7 @@ local input = {
     -- Used by the plugin's screenshot-friendly controller diagnostics.
     debug_callback = nil,
     supports_input_debug = true,
-    -- Return false for a handled gesture, otherwise return the routed code. The plugin uses it
-    -- to send a bound button as its binding's own code only when it comes from the right device, so
-    -- the same key from another device (a keyboard's letter, say) stays an ordinary key.
+    -- Bound buttons are consumed here. Unmatched devices keep their native codes.
     route_key = nil,
     supports_routing = true,
 }

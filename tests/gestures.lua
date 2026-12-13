@@ -163,6 +163,7 @@ package.loaded["ffi/blitbuffer"] = {}
 local plugin = dofile("bluetoothconfigurator.koplugin/main.lua")
 plugin.path = "bluetoothconfigurator.koplugin"
 plugin.ui = {document=true,menu={registerToMainMenu=function() end}}
+scheduler._window_stack = {{widget=plugin.ui}}
 plugin:init()
 advance(7100)
 local row = settings.bindings_reader[1]
@@ -170,7 +171,11 @@ assert(row.actions.page_jmp == 1)
 local function route(down,repeat_count)
     return input.route_key(96,{}, "1:96",down,now,repeat_count or 0)
 end
-assert(route(true)==10001 and route(false)==10001 and not next(tasks))
+assert(route(true)==false and route(false)==false)
+check("")
+advance(now)
+check("page_jmp")
+activity = 0
 plugin:showSettings()
 buttons[2][2].callback()
 assert(buttons[3][1].text=="Double Click")
@@ -199,6 +204,8 @@ assert(route(true)==false and route(true,1)==false and route(false)==false)
 plugin:onSuspend()
 advance(7500)
 check("")
+plugin.backgroundUpdateCheck = function() end
+plugin:onResume()
 buttons[3][1].callback()
 picker=shown
 local bookmark = picker.item_table[3].sub_item_table[5]
@@ -210,7 +217,11 @@ assert(row.actions.page_jmp == 1)
 picker:onMenuSelect(picker.item_table[1])
 picker:onClose()
 advance(now)
-assert(route(true)==10001 and route(false)==10001 and not next(tasks))
+assert(route(true)==false and route(false)==false)
+check("")
+advance(now)
+check("page_jmp")
+assert(activity == 2)
 buttons[4][1].callback()
 buttons[#buttons-1][1].callback()
 buttons[1][1].callback()
@@ -231,7 +242,7 @@ route(false)
 device.input._key_ev_handler = nil
 advance(now)
 check("")
-assert(activity == 1)
+assert(activity == 2)
 route(true)
 input.route_key(96, {}, "1:96", false, now, 0, true)
 advance(now)
@@ -263,7 +274,10 @@ plugin:showSettings()
 buttons[#buttons][1].callback()
 buttons[2][1].callback()
 local keyboard = {keyboard_type=2, name="Remote", vendor_id=1, product_id=2}
-input.capture_callback(96, keyboard)
+local capture = input.capture_callback
+input.capture_callback = nil
+capture(96, keyboard)
+advance(now)
 buttons[2][1].callback()
 picker = shown
 picker:onMenuSelect(picker.item_table[3].sub_item_table[4])
@@ -280,3 +294,51 @@ assert(buttons[2][2].text == "Next Page +1")
 assert(input.route_key(96, keyboard, "3:96", true, now, 0) == 96)
 assert(not next(tasks))
 print("Routing, settings and picker passed")
+
+-- Exercise the production router against a changing KOReader window stack.
+function scheduler:push(widget)
+    table.insert(self._window_stack, {widget=widget})
+    self:show(widget)
+end
+function scheduler:pop()
+    table.remove(self._window_stack)
+    self:close()
+end
+local toc = {show_parent={}}
+plugin.ui.toc = {toc_menu=toc}
+route(true)
+scheduler:push(toc.show_parent)
+assert(route(true,1)==false and route(false)==false)
+advance(now+600)
+check("")
+assert(route(true)==96) -- no Navigation bindings
+scheduler:pop()
+assert(route(false)==96) -- release remains native in Reader
+row.double_click_actions={name="double"}
+plugin:showSettings()
+route(true)
+route(false)
+scheduler:push(toc.show_parent)
+scheduler:pop()
+advance(now+400)
+check("") -- even a round trip invalidates a delayed click
+row.long_press_actions, row.double_click_actions = nil, nil
+plugin:showSettings()
+route(true)
+route(false)
+scheduler:push({modal=true})
+assert(route(true)==96 and route(false)==96)
+scheduler:pop()
+advance(now)
+check("") -- queued single canceled before its UI tick
+route(true)
+route(true,1)
+route(false)
+advance(now)
+check("page_jmp,page_jmp")
+route(true)
+plugin:onCloseWidget()
+advance(now)
+check("")
+assert(not input.route_key and not input.cancel_gestures and not next(tasks))
+print("Gesture ownership and teardown passed")

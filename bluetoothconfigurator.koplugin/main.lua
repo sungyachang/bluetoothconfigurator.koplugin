@@ -261,7 +261,7 @@ local function actionLabel(binding, common_actions)
 end
 
 local SLOT = "BTurner_"
-local Detector
+local Detector, Native
 local bt_settings
 local timing_options = {
     { key = "long_press_ms", label = "Long Press Duration", default = 500, min = 200, max = 1500, step = 50 },
@@ -316,8 +316,6 @@ end
 -- one device (scope "device"), so the same letter from a real keyboard still types. Bindings made
 -- before devices were recorded (no scope) keep working from any device.
 
--- Bound buttons reach KOReader as these codes (one per slot) when routed by device.
-local ROUTED_BASE = 10000
 -- android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC
 local KEYBOARD_TYPE_ALPHABETIC = 2
 
@@ -431,135 +429,37 @@ local function getCurrentContext(plugin)
     return plugin.ui and plugin.ui.document and "reader" or "filemanager"
 end
 
-local function setActiveContext(plugin, context)
-    plugin._active_context = context
-    BluetoothTurner._runtime_context = context
-end
-
-local function isPluginContextActive(plugin)
-    return plugin._active_context == nil
-        or BluetoothTurner._runtime_context == nil
-        or plugin._active_context == BluetoothTurner._runtime_context
-end
-
-local function ensureKeyEvents(plugin)
-    plugin.key_events = plugin.key_events or {}
-    for i = 1, 16 do
-        local name = SLOT .. i
-        plugin.key_events[name] = { { name } }
-    end
-end
-
-local function ensureFileManagerSendEventHook(plugin)
-    if UIManager._bt_configurator_original_sendEvent then return end
-
-    UIManager._bt_configurator_original_sendEvent = UIManager.sendEvent
-    UIManager.sendEvent = function(manager, event)
-        local key = event and event.args and event.args[1]
-        if BluetoothTurner._runtime_context == "filemanager"
-                and plugin._active_context == "filemanager"
-                and event
-                and (event.handler == "onKeyPress" or event.handler == "onKeyRepeat")
-                and key then
-            local active_bindings = plugin._bindings_by_context.filemanager or {}
-            for slot, binding in ipairs(active_bindings) do
-                local name = SLOT .. slot
-                if binding.keycode and key:match({ name }) then
-                    executeBinding(binding)
-                    return
-                end
-            end
-        end
-        return manager:_bt_configurator_original_sendEvent(event)
-    end
-end
-
--- Only one Android input backend is active across Reader and File Manager.
-local active_detector
-local generation = 0
+local router, active, filemanager, original_input, patched
 local function cancelGestures()
-    generation = generation + 1
-    if active_detector then active_detector:reset() end
+    if router then router:cancel() end
 end
 
 local function applyBindings(plugin)
-    if not isPluginContextActive(plugin) then return end
-    cancelGestures()
-
-    local bindings = plugin._bindings_by_context[plugin._active_context] or {}
-    ensureKeyEvents(plugin)
-    if plugin._active_context == "filemanager" then
-        ensureFileManagerSendEventHook(plugin)
-    end
-
-    local to_clear = {}
-    for code, name in pairs(Device.input.event_map) do
-        if type(name) == "string" and name:sub(1, #SLOT) == SLOT then
-            to_clear[#to_clear + 1] = code
-        end
-    end
-    for _, code in ipairs(to_clear) do
-        Device.input.event_map[code] = nil
-    end
-
+    if active ~= plugin then return end
     local input = Device.input.input
     if type(input) == "table" and input.supports_routing then
-        -- Each bound key is sent as its slot's own code only from a matching device; from any other
-        -- device it stays the ordinary key it is.
-        local by_code, timed = {}, {}
-        for i, binding in ipairs(bindings) do
-            if binding.keycode then
-                Device.input.event_map[ROUTED_BASE + i] = SLOT .. i
-                by_code[binding.keycode] = by_code[binding.keycode] or {}
-                table.insert(by_code[binding.keycode], i)
-                timed[i] = Detector.hasActions(binding.long_press_actions)
-                    or Detector.hasActions(binding.double_click_actions)
-            end
+        if not router then
+            router = dofile(plugin.path .. "/binding_router.lua").new{
+                input=input, device=Device, manager=UIManager, ui=plugin.ui, base=plugin._active_context,
+                Resolver=dofile(plugin.path .. "/context_resolver.lua"), Detector=Detector,
+                native=Native, matches=bindingMatches, execute=executeBinding,
+            }
         end
-        local detector = Detector.new(getTiming(), UIManager, input.nowMs, function(actions)
-            -- Never run Dispatcher inside Android's native event drain.
-            local token = generation
-            UIManager:scheduleIn(0, function()
-                if token ~= generation or Device.input._key_ev_handler then return end
-                -- Consumed buttons only send SYN_REPORT, so KOReader doesn't
-                -- otherwise count them as activity for idle timers.
-                if UIManager.event_hook then UIManager.event_hook:execute("InputEvent") end
-                executeBinding({ actions = actions })
-            end)
-        end)
-        active_detector = detector
-        input.cancel_gestures = cancelGestures
-        input.route_key = function(code, info, id, down, time, repeat_count, canceled)
-            local slots = by_code[code]
-            if not slots then return code end
-            -- the most specific binding wins: this device, then controllers, then any device
-            for _, scope in ipairs({ "device", "controllers", false }) do
-                for _, i in ipairs(slots) do
-                    local binding = bindings[i]
-                    if (binding.scope or false) == scope and bindingMatches(binding, info) then
-                        if timed[i] then
-                            -- Input:inhibitInput saves the ordinary key handler
-                            -- while KOReader is discarding non-power input.
-                            if Device.input._key_ev_handler then
-                                cancelGestures()
-                            elseif not down or repeat_count == 0 then
-                                detector:event(id, binding, down, time, canceled)
-                            end
-                            return false
-                        end
-                        return ROUTED_BASE + i
-                    end
-                end
-            end
-            return code
-        end
+        router:configure(plugin.ui, plugin._active_context, plugin._bindings_by_context, getTiming())
         return
     end
 
-    for i, binding in ipairs(bindings) do
-        if binding.keycode then
-            Device.input.event_map[binding.keycode] = SLOT .. i
+    -- Compatibility with backends without Android device routing.
+    plugin.key_events = plugin.key_events or {}
+    for code, name in pairs(Device.input.event_map) do
+        if type(name) == "string" and name:sub(1, #SLOT) == SLOT then
+            Device.input.event_map[code] = nil
         end
+    end
+    for i, binding in ipairs(plugin._bindings_by_context[plugin._active_context]) do
+        local name = SLOT .. i
+        plugin.key_events[name] = { { name } }
+        if binding.keycode then Device.input.event_map[binding.keycode] = name end
     end
 end
 
@@ -602,63 +502,89 @@ local function bindingLabel(binding)
     return label
 end
 
+local function reloadBindings(plugin)
+    plugin._bindings_by_context = {}
+    for context in pairs(CONTEXTS) do
+        plugin._bindings_by_context[context] = loadBindings(context)
+    end
+end
+
 function BluetoothTurner:init()
     Detector = Detector or dofile(self.path .. "/gesture_detector.lua")
-    pcall(function()
-        if Device:isAndroid() then
-            local patched = dofile(self.path .. "/input_android_patched.lua")
+    Native = Native or dofile(self.path .. "/native_key_dispatcher.lua")
+    if Device:isAndroid() and not patched then
+        local ok, backend = pcall(dofile, self.path .. "/input_android_patched.lua")
+        if ok then
+            original_input, patched = Device.input.input, backend
             Device.input.input = patched
+        else
+            logger.warn("Bluetooth input backend unavailable:", backend)
         end
-    end)
-    setActiveContext(self, getCurrentContext(self))
-    migrateSettings()
-    self._bindings_by_context = {
-        reader = loadBindings("reader"),
-        filemanager = loadBindings("filemanager"),
-    }
-    applyBindings(self)
-    if self.ui and self.ui.registerPostInitCallback then
-        self.ui:registerPostInitCallback(function()
-            if BluetoothTurner._runtime_context ~= "reader" then
-                setActiveContext(self, "filemanager")
-            end
-            applyBindings(self)
-        end)
     end
-    UIManager:scheduleIn(0.1, function()
-        if self.ui and not self.ui.document then
-            if BluetoothTurner._runtime_context ~= "reader" then
-                setActiveContext(self, "filemanager")
-            end
-            applyBindings(self)
-        end
-    end)
+    self._active_context = getCurrentContext(self)
+    migrateSettings()
+    reloadBindings(self)
+    if self._active_context == "filemanager" then filemanager = self end
+    if not active or self._active_context == "reader"
+            or active._active_context == "filemanager" then
+        active = self
+        applyBindings(self)
+    end
+    if self.ui.registerPostInitCallback then
+        self.ui:registerPostInitCallback(function() applyBindings(self) end)
+    end
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
 end
 
 function BluetoothTurner:onReaderReady()
-    setActiveContext(self, "reader")
-    applyBindings(self)
-    self:backgroundUpdateCheck()
+    if not self._closed then
+        active, self._active_context = self, "reader"
+        applyBindings(self)
+        self:backgroundUpdateCheck()
+    end
 end
 
 function BluetoothTurner:onCloseDocument()
-    setActiveContext(self, "filemanager")
-    applyBindings(self)
+    if active ~= self then return end
+    active = filemanager or self
+    active._active_context = "filemanager"
+    reloadBindings(active)
+    applyBindings(active)
+end
+
+function BluetoothTurner:onCloseWidget()
+    self._closed = true
+    if filemanager == self then filemanager = nil end
+    if active ~= self then return end
+    active = filemanager
+    if active then
+        reloadBindings(active)
+        applyBindings(active)
+        return
+    end
+    if router then
+        router.input.capture_callback, router.input.debug_callback = nil, nil
+        router:close()
+        router = nil
+    end
+    if patched and Device.input.input == patched then Device.input.input = original_input end
+    patched, original_input = nil, nil
 end
 
 function BluetoothTurner:onSuspend()
-    cancelGestures()
+    if active == self and router then
+        router.suspended = true
+        cancelGestures()
+    end
 end
 
 function BluetoothTurner:onResume()
-    local context = getCurrentContext(self)
-    if not (context == "filemanager" and BluetoothTurner._runtime_context == "reader") then
-        setActiveContext(self, context)
+    if active == self then
+        if router then router.suspended = false end
+        applyBindings(self)
+        self:backgroundUpdateCheck()
     end
-    applyBindings(self)
-    self:backgroundUpdateCheck()
 end
 
 local function bluetooth_updater()
@@ -1043,9 +969,8 @@ function BluetoothTurner:showSettings(page)
     local col_key = math.floor((btn_w - 2 * sep_w) * 0.44)
     local col_act = math.floor((btn_w - 2 * sep_w) * 0.44)
     local col_del = btn_w - 2 * sep_w - col_key - col_act
-    setActiveContext(self, getCurrentContext(self))
-    self._bindings_by_context.reader = loadBindings("reader")
-    self._bindings_by_context.filemanager = loadBindings("filemanager")
+    self._active_context = getCurrentContext(self)
+    reloadBindings(self)
     applyBindings(self)
 
     local edit_context = self._active_context or "filemanager"
@@ -1370,12 +1295,16 @@ function BluetoothTurner:showSettings(page)
         UIManager:show(msg)
         if Device.input.input then
             Device.input.input.capture_callback = function(code, device_info)
-                UIManager:close(msg)
-                bindings[row_index].keycode = code
-                setBindingDevice(bindings[row_index], device_info)
-                saveCurrentBindings()
-                applyBindings(self)
-                self:showSettings(row_index)
+                local owner, token = router, router and router.generation
+                UIManager:scheduleIn(0, function()
+                    if active ~= self or owner ~= router or (owner and token ~= owner.generation) then return end
+                    UIManager:close(msg)
+                    bindings[row_index].keycode = code
+                    setBindingDevice(bindings[row_index], device_info)
+                    saveCurrentBindings()
+                    applyBindings(self)
+                    self:showSettings(row_index)
+                end)
             end
         end
     end
