@@ -163,6 +163,11 @@ local FILE_MANAGER_COMMON_ACTIONS = {
 }
 
 local CONTEXTS = {
+    navigation = {
+        label = "Navigation",
+        file_setting = "bindings_navigation",
+        default_bindings = {},
+    },
     reader = {
         label = "Reader",
         setting = "bt_configurator_bindings_reader",
@@ -362,7 +367,7 @@ local function migrateSettings()
     local migrated = false
 
     for context, cfg in pairs(CONTEXTS) do
-        if not settings:readSetting(cfg.file_setting) then
+        if cfg.setting and not settings:readSetting(cfg.file_setting) then
             local saved = G_reader_settings:readSetting(cfg.setting)
             if not saved and cfg.legacy_setting then
                 saved = G_reader_settings:readSetting(cfg.legacy_setting)
@@ -944,7 +949,7 @@ local function bindingSummary(binding, common)
     return label or "Nothing"
 end
 
-function BluetoothTurner:showSettings(page)
+function BluetoothTurner:showSettings(page, edit_context, native_gesture)
     local TitleBar = require("ui/widget/titlebar")
     local ButtonTable = require("ui/widget/buttontable")
     local CenterContainer = require("ui/widget/container/centercontainer")
@@ -973,16 +978,17 @@ function BluetoothTurner:showSettings(page)
     reloadBindings(self)
     applyBindings(self)
 
-    local edit_context = self._active_context or "filemanager"
+    edit_context = edit_context or self._active_context
+    local navigation = edit_context == "navigation"
     local context_cfg = CONTEXTS[edit_context] or CONTEXTS.reader
     local bindings = self._bindings_by_context[edit_context] or {}
-    local common_actions = context_cfg.common_actions or READER_COMMON_ACTIONS
+    local common_actions = navigation and Native.actions or context_cfg.common_actions
 
     local dialog
 
     local function refresh(next_page)
         UIManager:close(dialog)
-        self:showSettings(next_page)
+        self:showSettings(next_page, edit_context)
     end
 
     local function saveCurrentBindings()
@@ -1273,7 +1279,7 @@ function BluetoothTurner:showSettings(page)
                 saveGesture()
             end
             UIManager:scheduleIn(0, function()
-                self:showSettings(row_index)
+                self:showSettings(row_index, edit_context)
             end)
             return true
         end
@@ -1303,7 +1309,7 @@ function BluetoothTurner:showSettings(page)
                     setBindingDevice(bindings[row_index], device_info)
                     saveCurrentBindings()
                     applyBindings(self)
-                    self:showSettings(row_index)
+                    self:showSettings(row_index, edit_context)
                 end)
             end
         end
@@ -1312,7 +1318,22 @@ function BluetoothTurner:showSettings(page)
     local buttons = {}
     local title = "Bluetooth Configurator"
     local back = {{ text = "Back", callback = function() refresh() end }}
-    if page == "timing" then
+    if navigation and native_gesture then
+        title = native_gesture.label .. " · Select Key"
+        local function addKey(text, actions)
+            buttons[#buttons + 1] = {{
+                text = text,
+                callback = function()
+                    bindings[page][native_gesture.field] = copyTable(actions)
+                    saveCurrentBindings()
+                    refresh(page)
+                end,
+            }}
+        end
+        addKey("Nothing", {})
+        for _, entry in ipairs(Native.actions) do addKey(entry.text, entry.actions) end
+        buttons[#buttons + 1] = {{text="Cancel", callback=function() refresh(page) end}}
+    elseif page == "timing" then
         title = "Gesture Timing"
         local timing = getTiming()
         for _, opt in ipairs(timing_options) do
@@ -1353,7 +1374,11 @@ function BluetoothTurner:showSettings(page)
             local actions = binding[gesture.field]
             local function select()
                 UIManager:close(dialog)
-                showActionPicker(page, gesture)
+                if navigation then
+                    self:showSettings(page, edit_context, gesture)
+                else
+                    showActionPicker(page, gesture)
+                end
             end
             buttons[#buttons + 1] = {
                 { text = gesture.label, callback = select },
@@ -1402,6 +1427,14 @@ function BluetoothTurner:showSettings(page)
         end
 
         buttons[#buttons + 1] = {{
+            text = navigation and "Back to " .. CONTEXTS[self._active_context].label .. " Bindings"
+                or "Navigation Bindings",
+            callback = function()
+                UIManager:close(dialog)
+                self:showSettings(nil, navigation and self._active_context or "navigation")
+            end,
+        }}
+        buttons[#buttons + 1] = {{
             text = "Gesture Timing",
             callback = function() refresh("timing") end,
         }}
@@ -1426,7 +1459,7 @@ function BluetoothTurner:showSettings(page)
         align = "center",
         with_bottom_line = true,
         title = title,
-        right_icon = not page and "appbar.settings" or nil,
+        right_icon = not page and not navigation and "appbar.settings" or nil,
         right_icon_tap_callback = not page and function()
             UIManager:close(dialog)
             self:showInfoPanel()

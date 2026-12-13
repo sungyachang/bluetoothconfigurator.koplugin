@@ -336,9 +336,122 @@ route(true,1)
 route(false)
 advance(now)
 check("page_jmp,page_jmp")
+-- Navigation editing must never change the runtime base context.
+local function tap(label)
+    for _, line in ipairs(buttons) do
+        for _, button in ipairs(line) do
+            if button.text == label then return button.callback() end
+        end
+    end
+    error("Missing button " .. label)
+end
+tap("Navigation Bindings")
+tap("+ Add Binding")
+buttons[2][1].callback()
+capture = input.capture_callback
+input.capture_callback = nil
+capture(96, {keyboard_type=1})
+assert(not settings.bindings_navigation[1].keycode)
+advance(now)
+tap("Single Click")
+assert(#buttons == 11) -- nine native keys, Nothing and Cancel
+tap("Down")
+tap("Long Press")
+tap("Up")
+tap("Double Click")
+tap("Enter / Press")
+tap("Back")
+assert(buttons[2][2].text == "Down +2")
+tap("Back to Reader Bindings")
+assert(settings.bindings_reader[1] == row)
+local nav = settings.bindings_navigation[1]
+assert(nav.scope == "controllers" and nav.actions.native_key == "Down"
+    and nav.long_press_actions.native_key == "Up" and nav.double_click_actions.native_key == "Press")
+package.loaded["device/key"] = {new=function(_,code) return {key=code} end}
+toc.layout, toc.selected = {{{dimen={}}}}, {x=1,y=1}
+function toc:onFocusMove(delta) emit({name=delta[2]==1 and "down" or "up"}) end
+function toc:onPress() emit({name="press"}) end
+scheduler:push(toc.show_parent)
+assert(input.route_key(96, keyboard, "3:96", true, now, 0)==96)
+assert(input.route_key(96, keyboard, "3:96", false, now, 0)==96)
+route(true)
+route(false)
+advance(now+300)
+check("down")
+route(true)
+advance(now+500)
+route(false)
+check("up")
+route(true)
+route(false)
+route(true)
+route(false)
+advance(now)
+check("press")
+route(true)
+route(false)
+scheduler:pop()
+advance(now+300)
+check("")
+scheduler:push(toc.show_parent)
+route(true)
+scheduler:push({modal=true})
+scheduler:pop()
+advance(now+500)
+assert(route(false)==false)
+check("")
+scheduler:pop()
+plugin.ui.document=nil
+plugin:showSettings()
+tap("Navigation Bindings")
+buttons[2][2].callback()
+for _, gesture in ipairs({"Single Click", "Long Press", "Double Click"}) do
+    tap(gesture)
+    tap("Nothing")
+end
+tap("Back")
+tap("Back to File Manager Bindings")
+assert(buttons[1][1].text == "File Manager Bindings")
+local history = {}
+plugin.ui.history = {booklist_menu=history}
+scheduler:push(history)
+assert(route(true)==96 and route(false)==96)
+scheduler:pop()
+plugin.ui.document=true
+plugin:showSettings()
+print("Navigation settings and routed gestures passed")
 route(true)
 plugin:onCloseWidget()
 advance(now)
 check("")
 assert(not input.route_key and not input.cancel_gestures and not next(tasks))
 print("Gesture ownership and teardown passed")
+
+-- A live File Manager instance must regain the backend after Reader closes.
+local function instance(ui)
+    ui.menu = plugin.ui.menu
+    local instance = plugin:new{ui=ui, _closed=false}
+    scheduler:push(ui)
+    instance:init()
+    return instance
+end
+local fm = instance({history={booklist_menu=history}})
+local reader = instance({document=true})
+reader.backgroundUpdateCheck = function() end
+reader:onReaderReady()
+nav.actions = {native_key="Back"}
+function history:onClose() scheduler:pop() end
+reader:onCloseDocument()
+reader:onCloseWidget()
+scheduler:pop()
+scheduler:push(history)
+assert(route(true)==false)
+advance(now)
+assert(scheduler._window_stack[#scheduler._window_stack].widget == fm.ui)
+assert(route(false)==false)
+assert(input.route_key(96, keyboard, "3:96", true, now, 0)==false)
+advance(now+500)
+check("history")
+fm:onCloseWidget()
+assert(not input.route_key)
+print("Reader to File Manager handoff passed")
