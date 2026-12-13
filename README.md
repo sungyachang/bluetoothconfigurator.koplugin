@@ -4,7 +4,7 @@
 > [!IMPORTANT]
 > This plugin is **Android only.** Have a Kobo? Try [this](https://github.com/onatbas/bluetooth.koplugin) plugin instead. Kindle? Try [this](https://gist.github.com/liquidguru/1e9c77f9389cdf23f94d2a94b220c90a).
 
-Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively map Bluetooth game controller, page turner, and hardware keyboard buttons to actions within the reader and file manager. Not only is this far easier than the official way of using [keymapping](https://github.com/koreader/koreader/wiki/Android-tips-and-tricks#customize-keys), but it provides more controls than keymapping allows. It supports standard media keys, hardware keyboards, and D-pad/joystick controllers. Several page turners can share one set of bindings, and a controller in keyboard mode never gets in the way of typing on a real keyboard.
+Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively map Bluetooth game controller, page turner, and hardware keyboard buttons to actions in the reader, file manager and supported navigation lists. Not only is this far easier than the official way of using [keymapping](https://github.com/koreader/koreader/wiki/Android-tips-and-tricks#customize-keys), but it provides more controls than keymapping allows. It supports standard media keys, hardware keyboards, and D-pad/joystick controllers. Several page turners can share one set of bindings, and a controller in keyboard mode never gets in the way of typing on a real keyboard.
 
 <img src="demo.gif" height="400" />
 <img height="400" alt="File manager bindings" src="https://github.com/user-attachments/assets/acf1948d-787d-4c68-bdb3-8037c6e6397e" />
@@ -36,10 +36,13 @@ Bluetooth Configurator is a KOReader plugin that lets you easily and intuitively
 
 ## Usage
 
-Bluetooth Configurator keeps separate bindings for the reader and the file manager. Open **Plugins → Bluetooth Configurator** from the area you want to configure:
+Open **Plugins → Bluetooth Configurator** to choose which bindings to edit.
 
 - Open it from the file manager to edit **File Manager** bindings
 - Open it while reading a book to edit **Reader** bindings
+- Select **Navigation Bindings** from either screen to edit the shared Navigation set
+
+To configure a button, follow these steps.
 
 - Tap **Add Binding** to create a new binding
 - Tap **"tap to set..."**. The plugin will begin listening for your controller, page turner, or keyboard.
@@ -47,7 +50,25 @@ Bluetooth Configurator keeps separate bindings for the reader and the file manag
 - Select **Single Click**, **Long Press**, or **Double Click**, then choose the action to trigger. Repeat for any other gestures you want to use.
 - Use the 🗑 icon to remove a binding
 
-Bindings are saved automatically and persist across sessions. The same physical button can be bound to different actions in the reader and file manager.
+Bindings are saved automatically and persist across sessions. The same physical button can have a different action in each context.
+
+## Navigation Bindings
+
+Navigation takes over when the **Table of Contents**, **History**, **Bookmarks** or **Collections** list is in front. It also covers the list of collections and the books inside a collection. Closing a list returns control to the previous list, Reader or File Manager. A search field, keyboard, settings screen or unrelated dialog pauses plugin bindings. Opening or closing a foreground window cancels pending clicks and holds. Toasts leave them alone.
+
+Navigation starts empty. Unconfigured buttons keep their native behavior in these lists, even if the same button turns pages in Reader. Select one key per gesture or **Nothing** to clear it.
+
+| Key | Effect |
+| --- | --- |
+| Up, Down, Left, Right | Move KOReader's focus according to the list layout |
+| Enter / Press | Activate the focused item |
+| Back | Use the list's own Back action |
+| Page Up, Page Down | Move between pages of the list |
+| Context Menu | Hold the focused item, where supported |
+
+For a two-button remote, try **Up** and **Down** on single clicks, **Back** and **Enter / Press** on long presses, and **Page Up** and **Page Down** on double clicks.
+
+On Android devices without a D-pad, the plugin uses KOReader's existing focus and menu handlers. Horizontal movement and context actions depend on the focused widget. A single-column list may have no horizontal destination. No KOReader core changes are required.
 
 ## Button gestures
 
@@ -65,7 +86,7 @@ A long press fires once when the hold threshold is reached. A double click fires
 
 Leave Single Click empty to use just the other gestures. Clearing Double Click restores the timing for that button immediately. Long Press requires the device to report a held button. Some remotes send a brief press and release even when held.
 
-Open **Gesture Timing** to adjust the global thresholds for both Reader and File Manager.
+Open **Gesture Timing** to adjust the global thresholds for all three contexts.
 
 | Setting | Default | Range | Step |
 | --- | --- | --- | --- |
@@ -74,7 +95,7 @@ Open **Gesture Timing** to adjust the global thresholds for both Reader and File
 
 Values entered manually round to the nearest step. **Reset to Defaults** restores both thresholds and keeps your bindings. Existing bindings continue to work as single clicks.
 
-## Supported Actions
+## Reader and File Manager Actions
 
 Bluetooth Configurator uses KOReader's built-in dispatcher action list, so any action available elsewhere in KOReader (or added by another plugin, e.g. a registered Profile) is available here too, automatically, without needing a plugin update.
 
@@ -91,7 +112,7 @@ Tap the search icon to filter actions live as you type. Selecting an action from
 
 When editing File Manager bindings, reader-only categories like Reader, Paging, Rolling, and Document are hidden from the picker. Reader bindings still show the full reader-focused action set.
 
-## Reader and File Manager Bindings
+## Settings and migration
 
 Bluetooth Configurator keeps separate binding sets for the reader and the file manager, matching KOReader's gesture behavior. Open the plugin from the reader to edit reader bindings, or from the file manager to edit file manager bindings.
 
@@ -103,7 +124,7 @@ Bindings are saved in KOReader's settings folder as `settings/bluetoothconfigura
 /sdcard/koreader/settings/bluetoothconfigurator.lua
 ```
 
-To back up or move your Bluetooth Configurator setup, copy that file to your backup location or onto another KOReader device. It contains both the **Reader** and **File Manager** binding sets.
+To back up or move your Bluetooth Configurator setup, copy that file to your backup location or onto another KOReader device. It stores **Reader**, **File Manager** and **Navigation** bindings. Navigation uses the `bindings_navigation` setting and starts empty on upgrade.
 
 When updating from older versions, Bluetooth Configurator automatically migrates any bindings previously stored in KOReader's global `settings.reader.lua` file into `settings/bluetoothconfigurator.lua`. After that migration, the dedicated `bluetoothconfigurator.lua` file is the one to back up.
 
@@ -181,14 +202,26 @@ As this plugin is in beta, testers are needed and appreciated! If you run into a
 
 ## Running the tests
 
-Run both suites from the repository root with LuaJIT. They use a simulated clock, KOReader widgets, and Android input events.
+Run all three suites from the repository root with LuaJIT. They use a simulated clock, KOReader widgets, and Android input events.
 
 ```sh
 luajit tests/gestures.lua
 luajit tests/android_input.lua
+luajit tests/navigation.lua
 ```
 
-For an Android smoke test, assign all three gestures to one button. Check that a short click, a hold, and a double click each trigger only the expected action. Clear Double Click and verify that a short click fires on release. Clear Long Press too and verify that the button fires on press again.
+## Android smoke-test checklist
+
+- [ ] Install over the gesture-enabled plugin and restart KOReader. Verify existing Reader and File Manager bindings and gesture timing.
+- [ ] Assign different actions to the same button in all three contexts. Open Navigation Bindings from both screens and confirm edits persist after restart.
+- [ ] From Reader, open TOC, move focus, select a chapter and verify Reader bindings resume. From File Manager, open History, press Back and verify File Manager bindings resume.
+- [ ] Open Bookmarks and Collections. Enter a collection, return to the list and close it. Check the active bindings at each step.
+- [ ] On Android without a built-in D-pad, verify visible focus, all four directions where available, Enter / Press, Back, both page keys and Context Menu. Check the last page of a long list.
+- [ ] Try a click, hold and double click. Clear Double Click and verify a short click fires on release. Clear Long Press and verify it fires on press.
+- [ ] Open or close a list or dialog by touch during a hold or pending single click. Verify no action lands in the new foreground or fires after returning.
+- [ ] Test a search field, software keyboard, confirmation dialog, button capture and diagnostics. Verify a hardware keyboard still types.
+- [ ] Try two devices sharing keycodes and an unbound button. Check that an empty Navigation set leaves native input intact.
+- [ ] Suspend, resume, switch Android apps, reconnect the remote and reopen books repeatedly. Verify no stale or duplicate actions.
 
 ## License
 
