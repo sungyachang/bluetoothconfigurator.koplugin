@@ -50,3 +50,53 @@ assert(resolver.context == "filemanager")
 resolver:close()
 assert(manager.show == original and browser.show == showBookmarks)
 print("Foreground resolution passed")
+
+local Native = dofile(path .. "native_key_dispatcher.lua")
+package.loaded["device/key"] = {new=function(_, code, mods)
+    assert(not next(mods))
+    return {key=code, match=function(_, seq) return seq[1] == code end}
+end}
+package.loaded["ui/event"] = {new=function(_, name, key)
+    assert(name == "KeyPress")
+    return {args={key}}
+end}
+local warnings = 0
+package.loaded.logger = {warn=function() warnings=warnings+1 end}
+local item = {dimen={}}
+local menu = {layout={{item}}, selected={x=1,y=1}, key_events={}, FORCED_FOCUS=4}
+local events = {}
+function menu:moveFocusTo(x,y,flags)
+    assert(flags==4)
+    self.selected={x=x,y=y}
+end
+function menu:handleEvent(event)
+    table.insert(events, event.args[1].key)
+    Native.dispatch(self, "Down")
+end
+function menu:onFocusMove(delta) table.insert(events, delta[1].."/"..delta[2]) end
+for _, method in ipairs({"onPress","onClose","onPrevPage","onNextPage","onHold"}) do
+    menu[method] = function() table.insert(events, method) end
+end
+local function exercise()
+    events = {}
+    for _, action in ipairs(Native.actions) do Native.dispatch(menu, action.actions.native_key) end
+    return table.concat(events, ",")
+end
+assert(exercise()=="0/-1,0/1,-1/0,1/0,onPress,onClose,onPrevPage,onNextPage,onHold")
+for _, action in ipairs(Native.actions) do
+    local code = action.actions.native_key
+    menu.key_events[code]={{code}}
+end
+menu.selected.y = 99
+assert(exercise()=="Up,Down,Left,Right,Press,Back,LPgBack,LPgFwd,ContextMenu")
+assert(menu.selected.y == 1 and warnings == 0)
+menu.layout = {}
+Native.dispatch(menu, "Press")
+menu.key_events_enabled = false
+Native.dispatch(menu, "Back")
+assert(#events == 9)
+menu.key_events_enabled = true
+menu.handleEvent = function() error("test") end
+Native.dispatch(menu, "Back")
+assert(warnings == 1 and not Native.busy)
+print("Native key dispatch passed")
